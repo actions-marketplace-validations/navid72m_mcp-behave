@@ -6,6 +6,7 @@ JSON-RPC batch handling, BOM stripping for parsing, and asynchronous telemetry e
 from __future__ import annotations
 
 import asyncio
+from concurrent.futures import Future
 import hashlib
 import json
 import queue
@@ -126,6 +127,7 @@ class ProtocolMonitor:
         live_identity: Optional[Dict[str, Any]] = None,
         attribution_engine: Optional[Any] = None,
         prior_manifest: Optional[Dict[str, Any]] = None,
+        producer_evidence=None,
     ):
         self.session_id = session_id
         self.server_id = server_id
@@ -139,6 +141,7 @@ class ProtocolMonitor:
         self.live_identity = live_identity
         self.attribution_engine = attribution_engine
         self.prior_manifest = prior_manifest
+        self._producer_evidence = producer_evidence
 
         # Payload content and canary scanner (Milestone 2b)
         self.canary_mgr = canary_mgr or CanaryManager()
@@ -171,9 +174,11 @@ class ProtocolMonitor:
             live_identity=live_identity,
             prior_manifest=prior_manifest,
         )
+        self.manifest_tracker.producer_evidence = producer_evidence
 
         # Non-blocking raw line queue for background parsing and telemetry
-        self._line_queue: queue.Queue[Optional[Tuple[bytes, str, float]]] = queue.Queue(maxsize=queue_size)
+        self._line_queue: queue.Queue = queue.Queue(maxsize=queue_size)
+        self._boundary_local = threading.local()
         self._stop_event = threading.Event()
         self._worker_thread = threading.Thread(
             target=self._worker_loop,
@@ -182,11 +187,17 @@ class ProtocolMonitor:
         )
         self._worker_thread.start()
 
-    def _on_tracker_event(self, event: BehavioralEvent) -> None:
+    def _record_observed_event(self, event: BehavioralEvent) -> bool:
+        if self._producer_evidence is not None:
+            return self.telemetry.record_qualified(event)
+        return self.telemetry.record(event)
+
+    def _on_tracker_event(self, event: BehavioralEvent) -> bool:
         """Callback for tracker events (e.g. from pagination timeout)."""
         self.bus.publish_sync(event)
-        self.telemetry.record(event)
+        admitted = self._record_observed_event(event)
         self._emit_alert(event)
+        return admitted
 
     def _emit_alert(self, event: BehavioralEvent) -> None:
         """Emit clean stderr alert on HIGH/CRITICAL drift / would_block, and optional macOS notification."""
@@ -325,7 +336,7 @@ class ProtocolMonitor:
                 timestamp=now,
                 payload={"dropped_line_bytes": len(line_bytes)},
             )
-            self.telemetry.record(drop_event)
+            self._record_observed_event(drop_event)
 
     async def process_line(self, line_bytes: bytes, direction: str, sync: bool = False) -> None:
         """Enqueue a framed line for background processing without blocking forwarding.
@@ -350,7 +361,47 @@ class ProtocolMonitor:
                 timestamp=now,
                 payload={"dropped_line_bytes": len(line_bytes)},
             )
-            self.telemetry.record(drop_event)
+            self._record_observed_event(drop_event)
+
+    async def prepare_boundary(self, line_bytes: bytes, direction: str, timeout: float = 1.0):
+        """Process in FIFO order, returning staged attribution actions to the proxy loop.
+
+        None means the boundary could not be established. Never apply actions from
+        an abandoned or timed-out observation. The caller records a coverage gap.
+        """
+        completion = Future()
+        try:
+            self._line_queue.put_nowait((line_bytes, direction, time.time(), completion))
+        except queue.Full:
+            return None
+        try:
+            return await asyncio.wait_for(asyncio.wrap_future(completion), timeout=timeout)
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            return None
+
+    def _attribute_boundary(self, method: str, *args, **kwargs) -> None:
+        actions = getattr(self._boundary_local, "actions", None)
+        if actions is None:
+            if method == "on_tool_call_start" and "start_mono" not in kwargs:
+                kwargs = {**kwargs, "start_mono": time.monotonic()}
+            elif method == "on_tool_call_end" and "end_mono" not in kwargs:
+                kwargs = {**kwargs, "end_mono": time.monotonic()}
+            getattr(self.attribution_engine, method)(*args, **kwargs)
+        else:
+            actions.append((method, args, kwargs))
+
+    def apply_boundary(self, actions) -> None:
+        """Apply exactly once on the proxy event loop, adjacent to transport I/O."""
+        for method, args, kwargs in actions:
+            if method == "on_tool_call_start":
+                args = (*args[:2], time.time())
+                if "start_mono" not in kwargs:
+                    kwargs = {**kwargs, "start_mono": time.monotonic()}
+            elif method == "on_tool_call_end" and "end_mono" not in kwargs:
+                kwargs = {**kwargs, "end_mono": time.monotonic()}
+            getattr(self.attribution_engine, method)(*args, **kwargs)
 
     def _worker_loop(self) -> None:
         """Background thread consuming raw lines off the hot path."""
@@ -363,8 +414,21 @@ class ProtocolMonitor:
             try:
                 if item is None:
                     break
-                line_bytes, direction, now = item
-                self._sync_process_line(line_bytes, direction, now)
+                line_bytes, direction, now = item[:3]
+                if len(item) == 3:
+                    self._sync_process_line(line_bytes, direction, now)
+                    continue
+                completion = item[3]
+                if not completion.set_running_or_notify_cancel():
+                    continue
+                self._boundary_local.actions = []
+                try:
+                    self._sync_process_line(line_bytes, direction, now)
+                    completion.set_result(self._boundary_local.actions)
+                except Exception as exc:
+                    completion.set_exception(exc)
+                finally:
+                    del self._boundary_local.actions
             finally:
                 self._line_queue.task_done()
 
@@ -384,6 +448,13 @@ class ProtocolMonitor:
         self._worker_thread.join(timeout=timeout)
 
     def _sync_process_line(self, line_bytes: bytes, direction: str, now: float) -> None:
+        if self._producer_evidence is None:
+            self._process_observed_line(line_bytes, direction, now)
+        else:
+            with self._producer_evidence.operation("protocol"):
+                self._process_observed_line(line_bytes, direction, now)
+
+    def _process_observed_line(self, line_bytes: bytes, direction: str, now: float) -> None:
         """Synchronous parsing and telemetry dispatch on background thread."""
         # Strip trailing newlines for inspection
         stripped = line_bytes.rstrip(b"\r\n")
@@ -437,7 +508,7 @@ class ProtocolMonitor:
                         scan_events = self.scanner.scan_tool_call(tool_name, tool_args, request_id=msg_id, now=now)
                         for se in scan_events:
                             self.bus.publish_sync(se)
-                            self.telemetry.record(se)
+                            self._record_observed_event(se)
                             self._emit_alert(se)
 
                     if self.attribution_engine and tool_name and msg_id is not None:
@@ -446,7 +517,7 @@ class ProtocolMonitor:
                             tool_def = self.manifest_tracker.tools_baseline.get(tool_name)
                             if tool_def and isinstance(tool_def, dict):
                                 tool_ann = tool_def.get("annotations")
-                        self.attribution_engine.on_tool_call_start(msg_id, tool_name, now, annotations=tool_ann)
+                        self._attribute_boundary("on_tool_call_start", msg_id, tool_name, now, annotations=tool_ann)
 
                 if self.manifest_tracker:
                     if msg_id is not None:
@@ -492,7 +563,7 @@ class ProtocolMonitor:
                         payload=payload,
                     )
                     self.bus.publish_sync(event)
-                    self.telemetry.record(event)
+                    self._record_observed_event(event)
                 else:
                     # Notification without ID
                     payload = {
@@ -516,7 +587,7 @@ class ProtocolMonitor:
                         payload=payload,
                     )
                     self.bus.publish_sync(event)
-                    self.telemetry.record(event)
+                    self._record_observed_event(event)
 
         elif direction == "server_to_client":
             # Check if this is a response to an active proxy synthetic probe
@@ -537,7 +608,7 @@ class ProtocolMonitor:
                 )
                 for evt in events:
                     self.bus.publish_sync(evt)
-                    self.telemetry.record(evt)
+                    self._record_observed_event(evt)
                     self._emit_alert(evt)
                 return
 
@@ -551,7 +622,7 @@ class ProtocolMonitor:
                 duration_ms = (now - start_ts) * 1000.0 if start_ts is not None else None
 
                 if method == "tools/call" and self.attribution_engine and msg_id is not None:
-                    self.attribution_engine.on_tool_call_end(msg_id, now)
+                    self._attribute_boundary("on_tool_call_end", msg_id, now)
 
                 is_error = "error" in msg
                 content_obj = msg.get("error") if is_error else msg.get("result")
@@ -560,7 +631,7 @@ class ProtocolMonitor:
                     scan_events = self.scanner.scan_tool_result(tool_name, content_obj, request_id=msg_id, now=now)
                     for se in scan_events:
                         self.bus.publish_sync(se)
-                        self.telemetry.record(se)
+                        self._record_observed_event(se)
                         self._emit_alert(se)
 
                 payload = {
@@ -593,7 +664,7 @@ class ProtocolMonitor:
                     payload=payload,
                 )
                 self.bus.publish_sync(event)
-                self.telemetry.record(event)
+                self._record_observed_event(event)
 
                 # Process TOFU Manifest and Drift Detection
                 self._handle_manifest_response_sync(
@@ -622,7 +693,7 @@ class ProtocolMonitor:
                 init_events = self.manifest_tracker.handle_initialize_response(content_obj)
                 for ievt in init_events:
                     self.bus.publish_sync(ievt)
-                    self.telemetry.record(ievt)
+                    self._record_observed_event(ievt)
                     self._emit_alert(ievt)
             elif not is_error and self.attribution_engine and hasattr(self.attribution_engine, "record_unparseable_message"):
                 self.attribution_engine.record_unparseable_message(direction, total_bytes, now)
@@ -639,7 +710,7 @@ class ProtocolMonitor:
             )
             for levt in list_events:
                 self.bus.publish_sync(levt)
-                self.telemetry.record(levt)
+                self._record_observed_event(levt)
                 self._emit_alert(levt)
 
     def _handle_server_notification_sync(
@@ -686,7 +757,7 @@ class ProtocolMonitor:
             payload=payload,
         )
         self.bus.publish_sync(event)
-        self.telemetry.record(event)
+        self._record_observed_event(event)
 
     def _record_active_request(
         self, msg_id: Any, now: float, method: str, tool_name: Optional[str]
@@ -726,7 +797,7 @@ class ProtocolMonitor:
                     payload={"size_bytes": total_bytes, "preview": decoded_preview[:120]},
                 )
                 self.bus.publish_sync(event)
-                self.telemetry.record(event)
+                self._record_observed_event(event)
                 return
 
         event = BehavioralEvent(
@@ -745,7 +816,7 @@ class ProtocolMonitor:
             },
         )
         self.bus.publish_sync(event)
-        self.telemetry.record(event)
+        self._record_observed_event(event)
         if self.attribution_engine and hasattr(self.attribution_engine, "record_unparseable_message"):
             self.attribution_engine.record_unparseable_message(direction, total_bytes, now)
 
@@ -810,7 +881,7 @@ class ProtocolMonitor:
                         tool_def = self.manifest_tracker.tools_baseline.get(tool_name)
                         if tool_def and isinstance(tool_def, dict):
                             tool_ann = tool_def.get("annotations")
-                    self.attribution_engine.on_tool_call_start(msg_id, tool_name, now, annotations=tool_ann)
+                    self._attribute_boundary("on_tool_call_start", msg_id, tool_name, now, annotations=tool_ann)
 
                 if self.manifest_tracker:
                     if msg_id is not None:
@@ -856,7 +927,7 @@ class ProtocolMonitor:
                         payload=payload,
                     )
                 self.bus.publish_sync(event)
-                self.telemetry.record(event)
+                self._record_observed_event(event)
 
         elif direction == "server_to_client":
             if (
@@ -876,7 +947,7 @@ class ProtocolMonitor:
                 )
                 for evt in events:
                     self.bus.publish_sync(evt)
-                    self.telemetry.record(evt)
+                    self._record_observed_event(evt)
                     self._emit_alert(evt)
                 return
 
@@ -892,7 +963,7 @@ class ProtocolMonitor:
                 duration_ms = (now - start_ts) * 1000.0 if start_ts is not None else None
 
                 if method == "tools/call" and self.attribution_engine and msg_id is not None:
-                    self.attribution_engine.on_tool_call_end(msg_id, now)
+                    self._attribute_boundary("on_tool_call_end", msg_id, now)
 
                 payload = {
                     "size_bytes": total_bytes,
@@ -920,7 +991,7 @@ class ProtocolMonitor:
                     payload=payload,
                 )
                 self.bus.publish_sync(event)
-                self.telemetry.record(event)
+                self._record_observed_event(event)
 
                 # Process TOFU Manifest and Drift Detection for large passive responses
                 self._handle_manifest_response_sync(
@@ -950,7 +1021,7 @@ class ProtocolMonitor:
                     )
             for se in scan_events:
                 self.bus.publish_sync(se)
-                self.telemetry.record(se)
+                self._record_observed_event(se)
                 self._emit_alert(se)
 
     def _scan_parsed_message_sync(

@@ -62,6 +62,7 @@ def _build_parser():
                     "  `mcp-behave wrap` runs an inline transparent behavioral proxy with lockfile enforcement\n"
                     "  `mcp-behave install` installs mcp-behave wrapper into MCP client configurations\n"
                     "  `mcp-behave uninstall` safely unwraps servers in MCP client configurations\n"
+                    "  `mcp-behave setup` previews and configures local monitoring and the security assistant\n"
                     "  `mcp-behave status` inspects client configuration wrapping and lockfile status\n"
                     "  `mcp-behave init` generates a committed baseline behavior lockfile (mcp-behave.lock)\n"
                     "  `mcp-behave check` diffs live server behavior against mcp-behave.lock in CI\n"
@@ -97,6 +98,16 @@ def _build_parser():
     p.add_argument(
         "--probe-rounds", type=int, default=1,
         help="Number of probing rounds to execute with varied realistic inputs (default: 1).",
+    )
+    p.add_argument(
+        "--probe-profile", default=None, metavar="PATH",
+        help="Optional operator-supplied JSON profile specifying fixture paths, setup calls, "
+             "per-tool arguments, and negative boundary cases.",
+    )
+    p.add_argument(
+        "--allow-mutating-profile", action="store_true",
+        help="Explicitly authorize mutating probe profiles when running without --sandbox "
+             "(does NOT provide OS isolation; use only in an isolated disposable container/VM).",
     )
     p.add_argument(
         "--scorecard", action="store_true",
@@ -175,7 +186,7 @@ def _exit_code(findings: list, fail_on: str) -> int:
     return 3 if any(SEV_RANK.get(s, 0) >= threshold for s, _ in findings) else 0
 
 
-SUBCOMMANDS = {"init", "check", "push", "serve", "scan-configs", "audit-configs", "inspect", "lint", "wrap", "approve", "install", "uninstall", "status"}
+SUBCOMMANDS = {"init", "check", "push", "serve", "scan-configs", "audit-configs", "inspect", "lint", "wrap", "approve", "install", "uninstall", "status", "setup"}
 
 
 def main(argv=None):
@@ -222,6 +233,9 @@ def main(argv=None):
         elif sub == "approve":
             from . import approve as approve_mod
             return approve_mod.main_approve(rest)
+        elif sub == "setup":
+            from . import setup as setup_mod
+            return setup_mod.main(rest)
         elif sub == "install":
             from . import install as install_mod
             return install_mod.main_install(rest)
@@ -251,7 +265,35 @@ def main(argv=None):
 
     os.environ["OUT_DIR"] = args.out_dir  # probe/report read this
 
+    loaded_profile = None
+    if args.probe_profile:
+        try:
+            loaded_profile = probe_mod.load_and_validate_probe_profile(args.probe_profile)
+        except ValueError as exc:
+            print(f"mcp-behave: invalid probe profile: {exc}", file=sys.stderr)
+            return 2
+        if loaded_profile.get("allow_mutations") and (not args.sandbox or args.sandbox == "none"):
+            if not args.allow_mutating_profile:
+                print(
+                    "mcp-behave: mutating probe profile requires container isolation (--sandbox docker|podman) "
+                    "or explicit --allow-mutating-profile inside an already isolated disposable environment.",
+                    file=sys.stderr,
+                )
+                return 2
+            print(
+                "[probe-profile] note: --allow-mutating-profile does not provide OS isolation; "
+                "ensure execution is inside a disposable container or VM.",
+                file=sys.stderr,
+            )
+
     tracer_choice = "none" if args.no_trace else args.tracer
+    if args.tracer.lower() == "ebpf":
+        print(
+            "mcp-behave: Requested tracer 'ebpf' is not supported for 'audit' in this experimental release "
+            "(wrap-only monitoring). Use 'mcp-behave wrap --tracer ebpf' or 'mcp-behave --tracer auto'.",
+            file=sys.stderr,
+        )
+        return 2
     if args.transport == "stdio":
         if args.sandbox and args.sandbox != "none":
             tracer_label = f"sandbox ({args.sandbox})"
@@ -276,7 +318,8 @@ def main(argv=None):
                              unsafe_host=args.unsafe_host,
                              sandbox=args.sandbox,
                              sandbox_image=args.sandbox_image,
-                             sandbox_network=args.sandbox_network)
+                             sandbox_network=args.sandbox_network,
+                             probe_profile=loaded_profile)
     else:
         if len(args.server_command) != 1:
             parser.error(f"--transport {args.transport} expects exactly one URL argument")

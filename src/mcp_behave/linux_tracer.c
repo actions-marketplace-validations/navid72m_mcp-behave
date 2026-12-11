@@ -31,6 +31,8 @@
 #include <dlfcn.h>
 #include <sys/syscall.h>
 #include <errno.h>
+#include <sched.h>
+#include <time.h>
 
 extern char **environ;
 
@@ -75,7 +77,18 @@ static int g_trace_fd = -1;
 static int g_is_socket = 0;
 /* Reentrancy guard: our logging path must never itself be logged. */
 static __thread int g_busy = 0;
-static __thread unsigned long g_dropped_records = 0;
+static unsigned long g_dropped_records = 0;
+static volatile int g_sink_lock = 0;
+
+static void sink_lock(void) {
+    while (__atomic_test_and_set(&g_sink_lock, __ATOMIC_ACQUIRE)) {
+        sched_yield();
+    }
+}
+
+static void sink_unlock(void) {
+    __atomic_clear(&g_sink_lock, __ATOMIC_RELEASE);
+}
 
 static void init_sink(void) {
     if (g_trace_fd >= 0) return;
@@ -126,45 +139,106 @@ static void init_sink(void) {
     }
 }
 
-static void emit(const char *buf, size_t len) {
-    if (g_trace_fd < 0) {
+static int deadline_expired(const struct timespec *deadline) {
+    struct timespec now;
+    clock_gettime(CLOCK_MONOTONIC, &now);
+    return (now.tv_sec > deadline->tv_sec) ||
+           (now.tv_sec == deadline->tv_sec && now.tv_nsec >= deadline->tv_nsec);
+}
+
+static ssize_t send_dgram_bounded(int fd, const char *buf, size_t len, const struct timespec *deadline) {
+    ssize_t w = send(fd, buf, len, MSG_DONTWAIT | MSG_NOSIGNAL);
+    if (w >= 0 || (errno != EAGAIN && errno != EWOULDBLOCK)) {
+        return w;
+    }
+    /* Linux net.unix.max_dgram_qlen defaults to 10; one shared bounded budget
+     * per emit() lets the parent asyncio loop drain bursts without hiding stalls. */
+    for (int attempt = 0; !deadline_expired(deadline); attempt++) {
+        if (attempt < 2) {
+            sched_yield();
+        } else {
+            struct timespec ts = {0, 50000}; /* 50 us */
+            nanosleep(&ts, NULL);
+        }
+        w = send(fd, buf, len, MSG_DONTWAIT | MSG_NOSIGNAL);
+        if (w >= 0 || (errno != EAGAIN && errno != EWOULDBLOCK)) {
+            return w;
+        }
+    }
+    errno = EAGAIN;
+    return -1;
+}
+
+static void reset_sink_locked(int expected_fd) {
+    sink_lock();
+    if (g_trace_fd == expected_fd) {
+        if (g_trace_fd >= 0) close(g_trace_fd);
+        g_trace_fd = -1;
         init_sink();
     }
-    if (g_trace_fd < 0 || !buf || len == 0) return;
+    sink_unlock();
+}
+
+static void emit(const char *buf, size_t len) {
+    if (g_trace_fd < 0) {
+        sink_lock();
+        init_sink();
+        sink_unlock();
+    }
+    int fd = __atomic_load_n(&g_trace_fd, __ATOMIC_RELAXED);
+    if (fd < 0 || !buf || len == 0) return;
+
+    struct timespec deadline;
+    clock_gettime(CLOCK_MONOTONIC, &deadline);
+    deadline.tv_nsec += 500000; /* 500 us total budget per emit() */
+    if (deadline.tv_nsec >= 1000000000L) {
+        deadline.tv_sec += 1;
+        deadline.tv_nsec -= 1000000000L;
+    }
+
+    unsigned long pending = __atomic_exchange_n(&g_dropped_records, 0, __ATOMIC_ACQ_REL);
+    if (pending > 0) {
+        char drop_msg[128];
+        int dn = snprintf(drop_msg, sizeof(drop_msg), "! DROPPED %lu\n", pending);
+        if (dn > 0) {
+            ssize_t dw;
+            if (g_is_socket) {
+                dw = send_dgram_bounded(fd, drop_msg, (size_t)dn, &deadline);
+            } else {
+#ifdef SYS_write
+                dw = (ssize_t)syscall(SYS_write, fd, drop_msg, (size_t)dn);
+#else
+                dw = write(fd, drop_msg, (size_t)dn);
+#endif
+            }
+            if (dw < 0) {
+                __atomic_fetch_add(&g_dropped_records, pending + 1, __ATOMIC_RELAXED);
+                if (errno != EAGAIN && errno != EWOULDBLOCK) {
+                    reset_sink_locked(fd);
+                }
+                return;
+            }
+        } else {
+            __atomic_fetch_add(&g_dropped_records, pending, __ATOMIC_RELAXED);
+        }
+    }
 
     ssize_t w;
     if (g_is_socket) {
-        w = send(g_trace_fd, buf, len, MSG_DONTWAIT | MSG_NOSIGNAL);
+        w = send_dgram_bounded(fd, buf, len, &deadline);
     } else {
 #ifdef SYS_write
-        w = (ssize_t)syscall(SYS_write, g_trace_fd, buf, len);
+        w = (ssize_t)syscall(SYS_write, fd, buf, len);
 #else
-        w = write(g_trace_fd, buf, len);
+        w = write(fd, buf, len);
 #endif
     }
 
     if (w < 0) {
-        if (errno == EAGAIN || errno == EWOULDBLOCK) {
-            g_dropped_records++;
-            return;
+        __atomic_fetch_add(&g_dropped_records, 1, __ATOMIC_RELAXED);
+        if (errno != EAGAIN && errno != EWOULDBLOCK) {
+            reset_sink_locked(fd);
         }
-        g_trace_fd = -1;
-        init_sink();
-    } else if (g_dropped_records > 0) {
-        char drop_msg[128];
-        int dn = snprintf(drop_msg, sizeof(drop_msg), "! DROPPED %lu\n", g_dropped_records);
-        if (dn > 0) {
-            if (g_is_socket) {
-                (void)!send(g_trace_fd, drop_msg, (size_t)dn, MSG_DONTWAIT | MSG_NOSIGNAL);
-            } else {
-#ifdef SYS_write
-                (void)!syscall(SYS_write, g_trace_fd, drop_msg, (size_t)dn);
-#else
-                (void)!write(g_trace_fd, drop_msg, (size_t)dn);
-#endif
-            }
-        }
-        g_dropped_records = 0;
     }
 }
 
@@ -315,6 +389,36 @@ int open64(const char *path, int flags, ...) {
     return fd;
 }
 
+static const char *resolve_rel_path(int dirfd, const char *path, char *out, size_t outsz) {
+    if (!path || path[0] == '/' || g_busy) return path;
+    char dirbuf[4096];
+    int got_dir = 0;
+    g_busy = 1;
+    if (dirfd == AT_FDCWD) {
+        if (getcwd(dirbuf, sizeof(dirbuf)) != NULL) {
+            got_dir = 1;
+        }
+    } else if (dirfd >= 0) {
+        char fd_link[64];
+        snprintf(fd_link, sizeof(fd_link), "/proc/self/fd/%d", dirfd);
+        ssize_t rlen = readlink(fd_link, dirbuf, sizeof(dirbuf) - 1);
+        if (rlen > 0) {
+            dirbuf[rlen] = '\0';
+            if (dirbuf[0] == '/') got_dir = 1;
+        }
+    }
+    g_busy = 0;
+    if (got_dir) {
+        size_t dlen = strlen(dirbuf);
+        const char *fmt = (dlen > 0 && dirbuf[dlen - 1] == '/') ? "%s%s" : "%s/%s";
+        int n = snprintf(out, outsz, fmt, dirbuf, path);
+        if (n > 0 && (size_t)n < outsz) {
+            return out;
+        }
+    }
+    return path;
+}
+
 int openat(int dirfd, const char *path, int flags, ...) {
     mode_t mode = 0;
     va_list ap;
@@ -323,11 +427,13 @@ int openat(int dirfd, const char *path, int flags, ...) {
     va_end(ap);
 
     int is_write = is_write_flags(flags);
-    log_tag('F', path);
+    char resolved[4096];
+    const char *obs_path = resolve_rel_path(dirfd, path, resolved, sizeof(resolved));
+    log_tag('F', obs_path);
     if (is_write) {
-        log_tag('W', path);
+        log_tag('W', obs_path);
     }
-    check_symlink_and_log(path, is_write);
+    check_symlink_and_log(obs_path, is_write);
 
     if (!real_openat) {
         real_openat = (fn_openat_t)dlsym(RTLD_NEXT, "openat");

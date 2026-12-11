@@ -2,6 +2,69 @@
 
 All notable changes to `mcp-behave` are documented in this file.
 
+## [0.8.0] - Unreleased
+
+### Experimental Linux eBPF Backend
+
+- Added an opt-in, experimental Linux eBPF observation backend for `mcp-behave wrap --tracer ebpf`. A protected collector observes selected `openat`, `connect`, and process lifecycle events; the startup barrier enrolls the trusted workload before release. `audit --tracer ebpf` and `wrap --enforce --tracer ebpf` remain unsupported and fail closed (use `--tracer auto` for enforcement and default tracing).
+- Native `x86_64` Ubuntu 24.04 qualification on kernel `6.8.0-151-generic` with libbpf `1.3.0` used a private, read-only tracefs metadata view and an unprivileged proxy, barrier, and workload (`uid=1000`). The `7,200.024`-second mixed workload completed `570,956` successful tool calls (`~79.3 calls/s`) with `0` RPC errors, reconciling `1,100,867` native behavioral events and `2,242,790` records across SQLite and `29` archived JSONL segments, with `known_zero` measured pipeline loss, `0` collector recovery attempts, `1` bounded live-polling recovery within the `2 s` qualification limit, and verified post-run capability/namespace cleanup.
+- Regression qualification recorded `802` passes and `15` expected skips (`817` total); `8` protected invariant tests and a separate live membership retirement check passed. These results describe the exercised workload and administrator-prepared environment and do not guarantee universal zero loss or arbitrary kernel compatibility.
+- Documented `session_end.telemetry_complete` as a legacy placeholder emitted as `false` before final storage drain (qualification confirms completion via `storage-completion.json` and `reconciled_collector_closure`).
+
+## [0.6.0] - Unreleased
+
+### MCP Security Assistant
+
+- Added four read-only runtime telemetry investigation tools, bringing the MCP interface to seven tools.
+- Added server discovery, security overviews, session summaries and paginated runtime event queries.
+- Introduced bounded, read-only SQLite access with operator-controlled disclosure of runtime details.
+- Added parameter descriptions, validation constraints and MCP tool annotations.
+
+### Security Hardening
+
+- Removed implicit execution authorization from project-local configuration files.
+- Added default-denied remote endpoint and custom configuration path authorization.
+- Sanitized configuration scan results to avoid exposing raw credentials and command arguments.
+- Distinguished JSON-RPC errors from actual MCP tool execution outcomes.
+- Required explicit operator acknowledgement for unauthenticated HTTP transports.
+
+### Validation
+
+- 557 macOS regression tests passed.
+- 26 focused MCP server and telemetry tests passed.
+- Existing runtime proxy, native tracers, enforcement engine and database schema remain unchanged.
+
+### Limitations
+
+- Telemetry queries describe retained records, not guaranteed complete runtime history.
+- Historical telemetry cannot establish actual tool execution success from JSON-RPC response status alone.
+- Native runtime visibility depends on platform and tracing coverage.
+
+## [0.5.8] - Unreleased (Release Candidate)
+
+A security correctness, telemetry attribution, and probe-coverage release candidate prepared on `release/v0.5.8` (not yet published).
+
+### Telemetry & Attribution Correctness
+- **Native Telemetry Loss Propagation (`src/mcp_behave/attribution.py`, `src/mcp_behave/wrap.py`)**: `AttributionEngine` now intercepts `KIND_TELEMETRY_DROP` markers via `_record_telemetry_loss_locked()` / `record_telemetry_loss()`, preserving original `telemetry_drop` events without buffering them as tool syscalls or evaluating policies against them, accumulating exact dropped-record counts, emitting rate-limited `attribution_gap` (`attribution_incomplete`) events, and keeping `_telemetry_gap_active` sticky across subsequent calls and `on_protocol_resync()` boundaries.
+- **Native Loss-Marker Ordering (`src/mcp_behave/linux_tracer.c`, `src/mcp_behave/macos_tracer.c`)**: Flushed pending `! DROPPED <count>` markers *before* sending the next recovered syscall record in `emit()`, and prevented duplicate `! DROPPED` emission in macOS `mcpbehave_fini()`.
+- **Shutdown Gap Persistence (`src/mcp_behave/tracer_server.py`, `src/mcp_behave/telemetry.py`, `src/mcp_behave/wrap.py`)**: Isolated `recvfrom()` vs. callback errors in `TracerServer.drain_once()` (`last_drain_error`), added reserved `_critical_pending` storage via `TelemetryStore.record_critical()`, and recorded structured shutdown `attribution_gap` reasons (`shutdown_drain_budget_exhausted`, `shutdown_drain_failed`, `shutdown_drain_skipped`, `shutdown_unverified_empty_socket`) without inventing dropped-record counts.
+
+### Schema-Aware & Fixture-Assisted Probing
+- **Generic Schema & Context Probing (`src/mcp_behave/probe.py`)**: Added local `#/$defs` / `#/definitions` `$ref` resolution with cycle/depth bounds, `allOf` merging, nested `object`/`array`/`minItems`/`maxItems`/`minimum`/`maximum`/`minLength`/`maxLength`/`const` synthesis, `validate_args_against_schema()` pre-call validation, distinct directory vs. `files_by_ext` entity pools with symlink/traversal containment checks, filename-keyed output harvesting, and `"invalid arguments for "` validation-rejection classification.
+- **Explicit Probe Profiles (`src/mcp_behave/cli.py`, `src/mcp_behave/probe.py`, `src/mcp_behave/report.py`)**: Added `--probe-profile` and `--allow-mutating-profile` with strict pre-launch validation, mutation authorization enforced across `setup`, `tools`, and `negative_cases`, and separate reporting of automatic vs. profile-assisted coverage.
+
+### Detection Precision
+- **Sensitive-Path Dependency Precision (`src/mcp_behave/analyze.py`)**: Refined `is_sensitive_path()` so installed source/module files under intermediate `credentials/` directories (e.g., `@azure/identity/.../credentials/*.js`) are not flagged, while credential files (`credentials.json`, `.env`, `.aws/credentials`, SSH keys, extensionless secrets) remain detected. Eliminated `24/24` DBHub `HIGH` false positives.
+- **MCP02 Dynamic-Response Precision (`src/mcp_behave/report.py`)**: Reclassified cross-round dynamic counter/introspection output changes (with identical JSON structure or introspection names, zero OS side effects, and no new URLs/injection/error-flips) to `INFO`, eliminating `memory_health`, `list_searches`, and `get_usage_stats` `HIGH` false positives while preserving same-round and side-effect escalation alerts.
+
+### Release Engineering
+- **Two-Workflow Artifact Promotion (`.github/workflows/release-candidate.yml`, `.github/workflows/publish.yml`, `RELEASE_CHECKLIST.md`)**: Separated candidate building (`workflow_dispatch`-only, `contents: read`) from manual owner-approved publication (`verify-candidate` SHA-256 + provenance gate, no artifact rebuilds).
+
+### Known Limitations
+- **Unstable `init`/`check` Baselines on Stateful/Temp-Writing Targets**: `Qdrant`, `MCP Memory Service`, `Desktop Commander`, and `Excel` (now executing `15/46` tools including `openpyxl` temp writes) emit randomized temp/cache writes across runs; use `--scorecard` or `wrap --enforce` where baselines are noisy.
+- **VBA Macro Fixture Limitation**: `excel-mcp-server` `read_vba` returns `"This workbook contains no VBA macros."` on macro-free `.xlsx` fixtures (`45/46` profile-assisted coverage).
+- **Independent Codex Review Pending**: Codex CLI usage quota is currently exhausted until `2026-11-30 14:46`; independent review and protected GitHub environment setup (`npm`, `mcp-registry`) are required before publication.
+
 ## [0.5.7] - 2026-11-26
 
 An adoption and CI compatibility release addressing blockers discovered during real-world external MCP server evaluations.

@@ -1,299 +1,245 @@
-<p align="center">
-  <img src="assets/logo.png" alt="mcp-behave logo" width="96" />
-</p>
+<div align="center">
+  <img src="assets/logo.png" alt="mcp-behave logo" width="88" />
+  <h1>mcp-behave</h1>
+  <p>Runtime security auditing and monitoring for MCP servers.</p>
+  <p><strong>Know what your MCP servers actually do — not just what they say they do.</strong></p>
 
-# mcp-behave
+  <p>
+    <a href="https://pypi.org/project/mcp-behave/"><img src="https://img.shields.io/pypi/v/mcp-behave" alt="PyPI version" /></a>
+    <a href="https://www.npmjs.com/package/mcp-behave"><img src="https://img.shields.io/npm/v/mcp-behave" alt="npm version" /></a>
+    <a href="https://github.com/navid72m/mcp-behave/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/navid72m/mcp-behave/ci.yml?branch=main&label=CI" alt="CI status" /></a>
+    <a href="LICENSE"><img src="https://img.shields.io/github/license/navid72m/mcp-behave" alt="MIT License" /></a>
+  </p>
+  <p>
+    <a href="https://pepy.tech/projects/mcp-behave"><img src="https://img.shields.io/pepy/dt/mcp-behave?label=PyPI%20downloads" alt="PyPI total downloads" /></a>
+    <a href="https://www.npmjs.com/package/mcp-behave"><img src="https://img.shields.io/npm/dw/mcp-behave?label=npm%20downloads" alt="npm weekly downloads" /></a>
+    <a href="https://www.bestpractices.dev/projects/17655"><img src="https://www.bestpractices.dev/projects/17655/badge" alt="OpenSSF Best Practices" /></a>
+    <a href="https://glama.ai/mcp/servers/navid72m/mcp-behave"><img src="https://glama.ai/mcp/servers/navid72m/mcp-behave/badges/score.svg" alt="Glama MCP server" /></a>
+  </p>
 
-**Runtime behavioral auditing and monitoring for Model Context Protocol (MCP) servers.**
+  <p>
+    <a href="https://www.navidmirnouri.com/mcp-behave/">Website</a> ·
+    <a href="#documentation">Documentation</a> ·
+    <a href="CHANGELOG.md">Changelog</a> ·
+    <a href="#quick-start">Quick start</a>
+  </p>
+</div>
 
-[![CI](https://github.com/navid72m/mcp-behave/actions/workflows/ci.yml/badge.svg)](https://github.com/navid72m/mcp-behave/actions/workflows/ci.yml)
-[![PyPI](https://img.shields.io/pypi/v/mcp-behave.svg)](https://pypi.org/project/mcp-behave/)
-[![npm](https://img.shields.io/npm/v/mcp-behave.svg)](https://www.npmjs.com/package/mcp-behave)
-[![MCP Registry](https://img.shields.io/badge/MCP%20Registry-listed-blue)](https://registry.modelcontextprotocol.io/v0.1/servers?search=io.github.navid72m/mcp-behave)
-[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
-[![PyPI Downloads](https://static.pepy.tech/personalized-badge/mcp-behave?period=total&units=ABBREVIATION&left_color=BLACK&right_color=GREEN&left_text=downloads)](https://pepy.tech/projects/mcp-behave)
+`mcp-behave` observes what Model Context Protocol (MCP) servers do at runtime — file access, network connections, subprocess activity, and behavioral drift — and lets you audit servers in CI or investigate retained telemetry from your AI assistant.
 
-[![npm downloads](https://img.shields.io/npm/dw/mcp-behave)](https://www.npmjs.com/package/mcp-behave)
+## Quick start
 
+**Prerequisites (macOS or Linux):** [uv](https://docs.astral.sh/uv/getting-started/installation/) and a C compiler for native tracing (Xcode Command Line Tools on macOS, or `gcc`/`clang` on Linux).
 
-mcp-behave is a **CLI-first security tool** for checking what an MCP server actually does—not only what its tool descriptions say it can do. It actively exercises a server's advertised capabilities, observes selected runtime activity, checks protocol metadata and responses, and compares behavior with saved baselines.
-
-It also provides `mcp-behave wrap`, a stdio proxy for monitoring MCP traffic while an AI client uses a server. mcp-behave is CLI-first: it provides terminal, JSON, and SARIF output and does not ship a built-in graphical dashboard.
-<p align="center">
-  <a href="demo.gif">
-    <img src="demo.gif" alt="mcp-behave demo" width="100%">
-  </a>
-</p>
-
-## v0.5.7 Adoption & CI Compatibility
-
-`v0.5.7` is an adoption and CI compatibility release: it routes `[probe]` progress output to `stderr` for clean `--json`/`--sarif` `stdout`, adds strict typed `pyc_atomic_temp` identities with ASCII-only `[0-9]+` matching for `mcp-behave init`/`check` baseline stability (verified on Excel MCP Server `v2.3.7` and MotherDuck MCP `v1.1.1`), and fixes zero-length datagram handling in `TracerServer.drain_once()`. See [CHANGELOG.md](CHANGELOG.md) for full details and remaining limitations.
-
-## v0.5.6 Performance & Reliability (Measured on v0.5.6)
-
-| **6.8× higher throughput** | **89.5% lower median latency** |
-|---|---|
-| **101,052 successful endurance-test requests** | **467 passing product tests (v0.5.6)** |
-
-In a 10-repetition alternating paired comparison (`v0.5.5` vs `v0.5.6`, concurrent `--enforce --redact`, `n=200`, `c=16`, macOS arm64 with native DYLD tracing active), median throughput rose from `185.4` to `1,266.2` RPS while `p50` latency dropped from `95.062` ms to `10.003` ms (`-89.5%`) and `p95` dropped from `167.835` ms to `20.851` ms (`-87.6%`). In a 1-hour bounded-retention soak (`enforce_redact`), `mcp-behave wrap` completed `101,052` requests with `0` failures, `0` timeouts, `0` secret leaks across `2,833` checks, peak RSS of `81.55 MiB`, and `18 -> 19` open FDs (full-run telemetry completeness is `UNVERIFIED` under bounded retention due to intentional pruning). These measurements apply to the tested concurrent stdio proxy workload and environments; see [BENCHMARK.md](BENCHMARK.md) and [v0.5.6 benchmark evidence](benchmarks/results/v0.5.6/README.md) for full details and limitations.
-
-![v0.5.6 vs v0.5.5 concurrent enforcement and redaction throughput](benchmarks/results/v0.5.6/charts/throughput_comparison.svg)
-
-## Why mcp-behave?
-
-An MCP server can advertise a harmless tool while its implementation performs unexpected operations. For example, a tool described as a local document formatter might also read a credential file or attempt an outbound network connection.
-
-mcp-behave compares two views of a server:
-
-- **Declared behavior:** tools, input schemas, annotations, resources, prompts, and metadata exposed over MCP.
-- **Observed behavior:** selected file, network, and process activity captured while the server is exercised or monitored.
-
-The goal is to make unexpected behavior visible for review. A clean audit is not proof that a server is safe; it means no covered issue was observed in the tested scenarios.
-
-## What it checks
-
-- **Runtime activity:** selected filesystem operations, network connection attempts, and subprocess launches.
-- **MCP metadata:** tool definitions, schemas, descriptions, annotations, resources, prompts, and manifest changes.
-- **Content risks:** prompt-injection patterns, invisible or bidirectional Unicode characters, terminal escape sequences, and external Markdown/HTML image references in tool output.
-- **Sensitive data:** known secret patterns and configured canary tokens in inspected payloads.
-- **Client configuration:** hard-coded credentials, broad filesystem mounts, shell wrappers, and unpinned package commands in supported MCP client configuration files.
-
-Findings describe observed behavior and potential risks; they are not automatic accusations of malicious intent.
-
-## Install
-
-The simplest option is to run with [`uvx`](https://docs.astral.sh/uv/):
+Close your AI client, then run the guided setup wizard:
 
 ```bash
-uvx mcp-behave --version
+uvx mcp-behave@0.8.0 setup
 ```
 
-Or install the Python package:
+Preview changes without modifying any files:
 
 ```bash
-python -m pip install mcp-behave
-mcp-behave --version
+uvx mcp-behave@0.8.0 setup --dry-run
 ```
 
-An npm package is also available:
+1. Select an existing client configuration and the local stdio MCP servers to monitor.
+2. Optionally add the local MCP security assistant (`mcp-behave serve`).
+3. Review and confirm the changes, then restart your client.
 
-```bash
-npm install -g mcp-behave
-mcp-behave --version
-```
+After setup, invoke tools in your client as usual and ask the assistant:
 
-**About the npm package:** it is a Node.js launcher for the Python implementation, not a separate JavaScript auditing engine. It requires Node.js 16+ and a Python 3 environment; it uses `uvx` or `pipx` when available.
+> What MCP activity was recorded? Investigate the latest session and explain any coverage gaps.
 
-## Quick start: audit an MCP server
+**Installation note (v0.8.0):** The npm launcher delegates to Python without pinning the Python package version, so an older cached or installed Python version may run even when npm `v0.8.0` is requested. Until version-pinned launcher delegation is released, use `uvx mcp-behave@0.8.0` or `pip install mcp-behave==0.8.0` in an isolated Python environment, and verify with `uvx mcp-behave@0.8.0 --version`.
 
-### Important: audits execute server code
+**Rollback and setup boundaries:** The wizard preserves existing server arguments and environment variables, creates a private (`0600`) backup, and prints an exact rollback command. Only supported local stdio entries are wrapped; remote transports, unsupported layouts, and JSONC require manual configuration. Setup does not launch servers, verify tracing, or enable enforcement. See the [Setup guide & rollback](docs/setup.md).
 
-An audit is active testing, not passive package inspection. The probe may call tools and read resources/prompts, and those operations can have side effects. **Do not run an unfamiliar server against your normal host environment without isolation.**
+## See it in action
 
-The audit sandbox defaults to `none`. Passing `--sandbox auto` asks `mcp-behave` to use Podman or Docker when available, **but it does not guarantee isolation**: if neither container runtime responds, the audit falls back to unsandboxed local execution. Container runs default to `--network=none` with the default `python:3.12-slim` or `node:20-slim` image and only the working directory mounted read-only at `/workspace`, so commands that download packages (`npx -y`, `uvx`) or reference host paths outside the working directory require pre-populated images or an already isolated disposable environment. When you require container isolation, run from a disposable directory with synthetic inputs and specify an explicit runtime (`--sandbox docker` or `--sandbox podman`) with a command and image that can run offline against `/workspace`.
+This controlled demo simulates a server update that writes an unexpected file while its tool description and returned summary remain unchanged.
 
-Pass a stdio server command to run a one-shot audit. The `audit` prefix is optional. Running bare `mcp-behave` starts the tool's MCP service.
+![Behavioral drift demo](assets/quickstart.gif)
 
-```bash
-uvx mcp-behave python -m my_mcp_server
-mcp-behave audit python -m my_mcp_server
-```
-
-Inside an already isolated disposable environment with synthetic fixture files, you can also audit a local server launched with `npx` or `uvx`:
-
-```bash
-uvx mcp-behave npx -y @modelcontextprotocol/server-filesystem /tmp/mcpb-fixture
-uvx mcp-behave uvx mcp-server-git
-```
-
-The probe starts the server, initializes a session, discovers tools, resources, and prompts, and exercises advertised capabilities with synthesized inputs. It can call tools, read resources, and fetch prompts. Even an untraced audit executes server code and can cause side effects. The default audit environment redirects home and configuration paths to a temporary canary home and filters environment variables by name. An unsandboxed target still has the host access of the account that launched it.
-
-With `--transport sse` or `--transport streamable-http`, supply one URL. The audit connects to the running remote server and exercises it for manifest and protocol analysis, without local OS tracing of the server.
-
-## Runtime monitoring with `wrap`
-
-`mcp-behave wrap` runs between an AI client and a stdio MCP server. The client sends MCP messages to the proxy; the proxy forwards them to the target while monitoring protocol traffic and selected operating-system activity.
-
-```text
-AI client  <---- stdio / JSON-RPC ---->  mcp-behave wrap  <---- stdio / JSON-RPC ---->  MCP server
-                                                 |
-                                                 +-- protocol monitoring
-                                                 +-- runtime tracing (when available)
-                                                 +-- policy checks, scanning, and telemetry
-```
-
-Start the inline proxy in monitoring mode with a controlled fixture:
-
-```bash
-uvx mcp-behave wrap \
-  --server my-server \
-  -- python -m my_mcp_server
-```
-
-By default, `wrap` monitors protocol traffic and can issue periodic synthetic `tools/list` requests to recheck the manifest. It publishes observed OS policy violations and emits alerts after the activity is observed. Protocol enforcement, response redaction, and OS sandboxing are independently configurable.
-
-With `--enforce`, wrap requires a valid multi-server lockfile entry matching the selected server ID before launching the child, even with `--fail-mode fail-open`. With the default `fail-closed` mode, the inline filter rejects unapproved `tools/call` requests (including Unicode-escaped method names), JSON-RPC batch arrays, malformed JSON, and non-object payloads before forwarding, and replaces covered server responses containing a detected canary, critical secret, batch array, or malformed JSON with a JSON-RPC error. `fail-open` skips those inline blocks. `wrap` also bounds individual JSON-RPC messages and stdin queueing to 16 MiB (256 items max in queue; one oversized message up to 16 MiB is permitted when empty) and applies bounded process-group shutdown. Monitoring can still report findings.
-
-`--redact` replaces detected secret and canary values in inspected server JSON payloads that reach the redaction step. Replacing or redacting a response leaves any OS side effects that already happened in place. Stderr, files, and network traffic are outside this protocol filter.
-
-### Create and use a behavioral lockfile
-
-Generate or update the multi-server lockfile from an audit:
-
-```bash
-uvx mcp-behave --lock --server-id my-server python -m my_mcp_server
-```
-
-This writes `mcp-behave.lock.json`. Review the generated baseline before treating it as approved. Then run the server through `wrap` with enforcement enabled:
-
-```bash
-uvx mcp-behave wrap \
-  --server my-server \
-  --lockfile mcp-behave.lock.json \
-  --enforce \
-  -- python -m my_mcp_server
-```
-
-To review a manifest change observed by `wrap` and approve it into the lockfile:
-
-```bash
-uvx mcp-behave approve --server my-server
-```
-
-Useful `wrap` options:
-
-| Option | Purpose |
-| --- | --- |
-| `--enforce` | Enforce lockfile-based tool policy checks. Requires a valid matching entry in `mcp-behave.lock.json`. |
-| `--redact` | Replace detected sensitive values in inspected server responses. |
-| `--canary TOKEN` / `--canary-file PATH` | Watch for configured canary values in inspected traffic. |
-| `--sandbox auto` | Request the platform-appropriate sandbox backend. |
-| `--no-trace` | Disable native runtime tracing and retain protocol-level monitoring. |
-| `--no-reverify` | Disable periodic synthetic `tools/list` re-verification. |
-
-`wrap` is an stdio proxy; it does not turn a remote HTTP MCP connection into a locally traced process.
-
-## Other commands
-
-| Command | Use it for |
-| --- | --- |
-| `mcp-behave lint manifest.json` | Static checks of a manifest or tool-definition JSON without starting a server. |
-| `mcp-behave scan-configs` | Find MCP servers in supported local client configuration files and inspect configuration risks. |
-| `mcp-behave audit-configs` | Discover configured servers and run audits against them. This actively launches and exercises targets. |
-| `mcp-behave inspect <command>` | View a correlated timeline of MCP messages and observed runtime events; can also inspect a prior output directory. |
-| `mcp-behave serve` | Expose mcp-behave's audit and inspection tools through an MCP server interface. |
-| `mcp-behave install` / `status` / `uninstall` | Add, inspect, or remove wrapper entries in supported local AI client configurations. |
-
-### CI and machine-readable output
-
-Use JSON or SARIF output for automation and code-scanning workflows:
-
-```bash
-uvx mcp-behave --json --fail-on high python -m my_mcp_server
-uvx mcp-behave --sarif python -m my_mcp_server > mcp-behave.sarif
-```
-
-The default output directory is `/tmp/mcp_behave_out`. Set `--out-dir` to choose another location. Exit codes for an audit are `0` for no findings at or above the selected threshold, `3` when the threshold is met, `2` for a tracing/setup failure, and `1` for other errors.
-
-### Legacy single-server baseline workflow
-
-The `init` and `check` commands maintain the earlier single-server `mcp-behave.lock` format:
-
-```bash
-uvx mcp-behave init python -m my_mcp_server
-uvx mcp-behave check python -m my_mcp_server
-```
-
-This is separate from the multi-server `mcp-behave.lock.json` used by `wrap`. Keep the two lockfile formats distinct.
-
-## Runtime tracing and platform notes
-
-- **Audit on macOS:** uses a dynamic interposer via `DYLD_INSERT_LIBRARIES` when available. Hardened or specially signed targets can reject injection, which can cause launch failure.
-- **Audit on Linux:** automatic selection tries an `LD_PRELOAD` interposer first, then `strace` if installed. `strace` has its own coverage and permission requirements. With no eligible tracer, the local target is still exercised untraced. `--no-trace` explicitly selects that path when no container is active. Building a native interposer requires a C compiler.
-- **Wrap on macOS and Linux:** uses the platform's dynamic interposer and reports tracing status (`active`, `partial`, or `disabled`) in telemetry. It requires a handshake from the launched PID; if the launcher times out while descendants report ready, it emits a `blind_spot` alert and classifies tracing as `partial` (`descendant_only`). With a sandbox command, wrap attempts interposition on the launcher. A handshake or an active container status provides no evidence of tracing coverage inside the container.
-- **Native Windows:** ordinary audit tracer selection has no native Windows backend. Wrap tracing reports `unsupported_os` when enabled, and wrap `--sandbox auto` selects no backend. Explicit container use depends on a usable runtime and successful launch. Wrap also relies on asyncio stdio pipe integration, new sessions, and POSIX process-group signaling and cleanup, so the untraced path does not establish native Windows support.
-
-### Explicit tracer selection
-
-`--tracer auto` (the default) selects the best available platform tracer. `--tracer none` or `--no-trace` explicitly requests untraced execution. Requesting an explicit unavailable backend (such as `--tracer ebpf` on macOS or unsupported Linux kernels, `--tracer preload` on macOS, or `--tracer strace` without `strace` installed) fails with exit code `2` before launching a local target. Remote audits (`sse`/`streamable-http`) and active container sandboxes (`--sandbox`) do not use host syscall tracers.
-
-### OS sandbox selection and defaults
-
-Both audit and wrap default to `--sandbox none`.
-
-- **Audit:** `--sandbox auto` checks for responsive Podman first and then Docker. If neither responds, the audit can continue locally without a container. Explicit `--sandbox docker` or `--sandbox podman` uses that runtime name directly, so launch failures can surface. The initial banner labels the requested sandbox before availability is known. An active audit container bypasses host syscall tracing and records `sandbox-<runtime>` as the tracer label.
-- **Wrap:** `--sandbox auto` selects Seatbelt on macOS and a container on Linux. Explicit choices are `seatbelt` and `container`. For a selected backend, unavailability or an error preparing the command aborts under the default `fail-closed` mode. Under `fail-open`, those cases can launch the original command with sandbox status disabled. On unsupported platforms, `auto` prepares the original command with disabled sandbox status even under `fail-closed`. These rules govern preparation. A launch error or a failure after the wrapped command starts does not trigger an unsandboxed retry. Active sandbox telemetry describes the prepared command.
-- **Container defaults:** no networking, a read-only bind mount of the current working directory at `/workspace`, all capabilities dropped, and no new privileges. Audit can override the network mode. When supplied with an existing canary home directory, the command builder mounts it read-write at `/canary_home` and redirects home and configuration variables there. Audit supplies its temporary canary home by default. Wrap's container preparation does not supply one.
-
-### Seatbelt lockfile hints
-
-Seatbelt starts with an allow-default profile. Wrap passes the selected server's lockfile entry to the profile generator even when protocol enforcement is off. With no matching entry or no tools, the profile adds neither write nor outbound restrictions.
-
-For a nonempty tool set, aggregation considers only tools with nonempty annotation records. It adds write restrictions when every considered tool has `readOnlyHint=true`, with exceptions for `/tmp`, `/private/tmp`, `/dev/null`, `/dev/zero`, and `/dev/tty`. Any considered tool with `openWorldHint=true` leaves outbound networking unrestricted by the profile. When all considered tools are closed-world, the profile restricts outbound networking to loopback.
-
-Generated lockfiles fill in missing hints with `readOnlyHint=false` and `openWorldHint=true`. A tool with both defaults contributes to both permissive outcomes, so an active Seatbelt profile may leave writes and outbound networking unrestricted. Absent or empty legacy annotation records are skipped. If tools exist but all their annotation records are absent or empty, the empty `all` and `any` checks add both restrictions.
-
-### Security and coverage limitations
-
-Native interposers observe selected dynamically linked libc calls. Direct syscalls, statically linked targets, and other uninstrumented operations may escape observation. Behavior tied to a particular input, environment, time, or external condition may be outside the scenarios tested. For a controlled disposable fixture, use multiple probe rounds and adversarial input testing where appropriate:
-
-```bash
-uvx mcp-behave --probe-rounds 3 --fuzz python -m my_mcp_server
-```
-
-Clean reports, trace and sandbox statuses, redaction, and baselines provide evidence bounded by the configuration and observations. Review baseline changes before approving them. In `wrap`, PID-only tracer tracking is best-effort (`best_effort_pid_only`), parser gaps or queue drops degrade attribution to `correlated` until a trusted lifecycle resync, SQLite row caps bound logical row counts rather than physical disk size without `VACUUM`, bounded-retention runs leave full-run completeness `UNVERIFIED`, Linux validation was executed in ARM64 containers, and post-shutdown orphan checks are point-in-time `ps` snapshots.
-
-## Evaluation
-
-1. Use a disposable environment and a controlled local fixture. Keep real credentials, production data, live client configurations, and sensitive host mounts out of the environment. Wrap starts from the parent environment, so launch the client and wrapper with a synthetic environment too.
-2. Audit from a scratch working directory containing only fixture files. For a container trial, confirm a responsive runtime and a fixture command that can run in the image. Use an explicit runtime if the trial requires a container. Keep the default disabled container network and leave `--unsafe-host` off.
-3. Use synthetic inputs and canaries. Compare audit findings across selected scenarios, then use a disposable stdio client to exercise wrap monitoring, enforcement with a reviewed fixture lockfile, and optional redaction. Inspect the reported trace and sandbox statuses along with the actual responses and expected fixture effects.
-
-The repository includes benchmark corpora and reports covering paired benign/malicious server fixtures, multi-server authorization scenarios, deterministic runtime-policy tests, and audits of reference MCP servers. The README intentionally keeps detailed tables out of the getting-started path:
-
-- [Benchmark methodology and results](BENCHMARK.md)
-- [v0.5.6 performance and endurance validation](benchmarks/results/v0.5.6/README.md) (10-rep paired concurrent enforcement+redaction comparison, macOS and Linux 5-minute lossless/bounded soaks, and 1-hour endurance validation)
-- [CrossMCP-Bench report](docs/benchmarks/crossmcp_bench_report.md)
-- [MCP-GuardBench report](docs/benchmarks/guardbench_report.md)
-- [Pluto MCP Visibility report](docs/benchmarks/pluto_visibility_bench.md)
-- [Official reference-server audit](docs/benchmarks/official_servers_audit.md)
-
-These are project-maintained evaluations on specified corpora and fixtures. Results are corpus-specific; they are not independent certification or a guarantee that an arbitrary MCP server is safe.
-
-## Real-world integrations
-
-Reproducible behavioral audits, controlled scenario harnesses, and optional CI workflow examples evaluated with published `mcp-behave==0.5.7` in isolated `--network none` Linux containers (`LD_PRELOAD` tracing):
-
-- [Integration examples index](examples/integrations/README.md)
-- [MotherDuck MCP `v1.1.1`](examples/integrations/mcp-server-motherduck/README.md) (`7/7` controlled scenarios in `wrap` and `--enforce`, `3/3` consecutive `init`/`check` passes, `78` dropped startup telemetry records)
-- [Excel MCP Server `v2.3.7`](examples/integrations/excel-mcp-server/README.md) (`8/8` controlled scenarios in `wrap` and `--enforce`, `3/3` consecutive `init`/`check` passes, `2.2%` automatic probing coverage, `11` dropped startup telemetry records)
-- [Qdrant MCP `v0.9.0`](examples/integrations/mcp-server-qdrant/README.md) (`4/4` controlled scenarios in `wrap` and `--enforce`, `HIGH` audit confidence, `init`/`check` retains `7` randomized `onnxruntime`/`/tmp` diffs, `127` dropped startup telemetry records)
-
-Across all three targets, `19/19` controlled scenarios passed, `--json` and `--sarif` outputs parsed cleanly, and deliberate filesystem writes were detected. These evaluations do not establish comprehensive server security or full tool coverage, and the included GitHub Actions workflows were validated locally rather than on GitHub-hosted runners.
-
-## Documentation
-
-- [Architecture and data flow](ARCHITECTURE.md)
-- [Detection rules and observation matrix](docs/detection_matrix.md)
-- [Technical whitepaper](docs/mcp_behave_technical_whitepaper.pdf)
-- [Research article: Auditing real-world MCP servers](https://www.navidmirnouri.com/blog/auditing-mcp-servers-with-mcp-behave.html)
-- [Roadmap](ROADMAP.md)
-- [Security policy](SECURITY.md)
-- [Community feedback and issue tracker](https://github.com/navid72m/mcp-behave/issues)
-
-## Development
+Run it locally without an AI client, external MCP server, or API key:
 
 ```bash
 git clone https://github.com/navid72m/mcp-behave.git
 cd mcp-behave
-python -m pip install -e ".[test]"
-pytest -v
+uv run --managed-python --script examples/demo/demo.py
 ```
 
-The CI workflow runs tests on Linux and macOS. Contributions, bug reports, false-positive reports, and suggestions are welcome through [GitHub Issues](https://github.com/navid72m/mcp-behave/issues).
+The script records a baseline (`init`), verifies the unchanged server (`check --json`), and detects a synthetic unexpected write (`exit 3`), reporting inconclusive results if required native evidence is unavailable. See [Demo details](examples/demo/README.md) (both existing demos pin `v0.6.0` for reproducibility).
 
-## License
+## Core capabilities
 
-MIT. See [LICENSE](LICENSE).
+| Capability | What it does |
+| --- | --- |
+| **Runtime auditing** (`audit`) | Probes an MCP server with schema-derived inputs and reports observed file, network, and process activity. |
+| **Live behavioral monitoring** (`wrap`) | Sits inline as a stdio proxy to record MCP traffic alongside supported native runtime events. |
+| **Tool-call attribution** | Correlates observed OS events with active MCP tool calls and flags uncertain or ambiguous attribution. |
+| **Sensitive-path indicators** | Redirects `$HOME` to a disposable canary directory by default and flags access to sensitive path patterns. |
+| **Network & subprocess visibility** | Logs outbound socket connections and spawned child processes observed by the active tracer. |
+| **Behavioral baselines** (`init` / `check`) | Captures a reviewed `mcp-behave.lock` baseline and detects behavioral drift across updates. |
+| **CI/CD integration** | Emits machine-readable `--json` and `--sarif` reports and runs regression gates via GitHub Actions. |
+| **MCP security assistant** (`serve`) | Exposes read-only telemetry query tools so an AI assistant can inspect retained sessions and coverage gaps. |
+| **Experimental Linux eBPF** | Opt-in Linux `--tracer ebpf` backend for monitoring static and non-libc binaries in protected deployments. |
+
+**Monitoring vs. enforcement:** `audit`, `wrap`, and `serve` are observation and reporting modes — they do not block OS syscalls. Optional `--enforce` mode applies a reviewed lockfile to covered protocol actions, not universal syscall blocking. Native tracing does not observe every OS operation, and a clean report is not proof of safety.
+
+## Why mcp-behave?
+
+MCP tool descriptions, schemas, and annotations (such as `readOnlyHint: true`) are metadata, not security boundaries. A tool claiming to be read-only can still write files, spawn processes, or contact external hosts, and a server update can change runtime behavior without changing its declared manifest.
+
+`mcp-behave` compares declared tool metadata against observed runtime behavior so you can inspect that gap before and after connecting a server.
+
+## Usage examples
+
+| Command | Purpose |
+| --- | --- |
+| `setup` | Guided wizard to wrap supported local stdio servers and optionally add the assistant. |
+| `audit` | Probe a server and report observed behavior (`--json` or `--sarif` for CI). |
+| `wrap` | Monitor live stdio tool calls and supported native runtime events. |
+| `serve` | Expose retained local telemetry to an MCP client for investigation. |
+| `init` / `check` | Record a behavioral baseline (`mcp-behave.lock`) and detect drift. |
+
+**Audit a server before connecting:**
+
+```bash
+uvx mcp-behave@0.8.0 audit -- python -m your_mcp_server
+```
+
+**Monitor a local stdio server manually** (use as your client's launch command):
+
+```bash
+uvx mcp-behave@0.8.0 wrap --server my-server -- python -m your_mcp_server
+```
+
+**Query retained telemetry via the assistant:** configure `uvx mcp-behave@0.8.0 serve` as a separate local stdio MCP server sharing the same `--state-dir` (default `~/.local/state/mcp-behave/`). See the [Wrap + Serve walkthrough](examples/demo/WRAP_SERVE.md) and [MCP security assistant docs](docs/mcp_security_assistant.md).
+
+## CI/CD integration
+
+Run `mcp-behave` in GitHub Actions using [action.yml](action.yml). If the specified `lockfile` exists, the action runs `mcp-behave check`; otherwise it runs reporting-only `mcp-behave audit` and optionally uploads SARIF findings to GitHub Code Scanning.
+
+```yaml
+- name: Audit MCP server
+  uses: navid72m/mcp-behave@main
+  with:
+    command: 'python -m your_mcp_server'
+    version: '==0.8.0'
+    rounds: '3'
+    sarif: 'mcp-behave.sarif'
+    upload-sarif: 'true'
+```
+
+For behavioral regression gating in CI, commit a reviewed `mcp-behave.lock` file and pass `lockfile: 'mcp-behave.lock'`. See [Integration examples](examples/integrations/README.md) for real-world server configurations.
+
+## Supported MCP clients
+
+`mcp-behave setup` supports automatic configuration for local stdio entries in:
+
+- Claude Desktop, Claude Code
+- Cursor, Windsurf, VS Code (and Copilot), Zed
+- Cline, Roo Code
+- Codex, Antigravity (`agy`), Gemini CLI
+
+Other MCP clients can use `mcp-behave wrap` and `mcp-behave serve` via standard stdio configuration. See [Setup guide](docs/setup.md) for exact file paths and constraints.
+
+## Agent Skill
+
+Teach your coding agent how to audit MCP servers, enable runtime monitoring, investigate retained telemetry and explain behavioral changes with mcp-behave.
+
+```bash
+npx skills add navid72m/mcp-behave --skill mcp-behave
+```
+
+Works with compatible Agent Skills clients such as Antigravity, Codex, and Claude Code. The installer lets you choose your client. The skill targets mcp-behave v0.8.0 and guides the agent through version checks, permission-aware setup and conservative reporting. Installing the skill does not itself launch or audit MCP servers.
+
+Try asking:
+
+- "Use mcp-behave to review my MCP configuration without launching any servers."
+- "Help me monitor my Playwright MCP server. Preview changes first."
+- "Investigate the latest monitored session and explain its coverage gaps."
+
+[Read the skill](skills/mcp-behave/SKILL.md) · [skills.sh](https://skills.sh)
+
+## Architecture
+
+```text
+AI client <--> mcp-behave wrap <--> MCP server
+                       |                |
+                       |       native runtime events
+                       v                |
+                  JSONL + SQLite <------+
+                       |
+                       v
+              MCP security assistant (serve)
+```
+
+Telemetry is stored locally under `~/.local/state/mcp-behave/` (or `$XDG_STATE_HOME/mcp-behave/`); override with `--state-dir`. Keep retained telemetry private, as it may contain sensitive paths or adversarial tool output. Active command execution through `serve` is denied by default unless explicitly allowlisted by the operator. See [Architecture](ARCHITECTURE.md) for component details.
+
+## Experimental Linux eBPF
+
+`v0.8.0` introduces an opt-in, experimental Linux eBPF monitoring backend (`mcp-behave wrap --tracer ebpf --server my-server -- python -m your_mcp_server`) alongside the default native libc interposition path (`--tracer auto`). It is **not** enabled by default.
+
+- **Protected deployment prerequisites:** Linux only (`>= 5.11` kernel floor, `CONFIG_DEBUG_INFO_BTF=y`, `tracefs`, and required attachment points). Requires an administrator-prepared deployment with verified native artifacts, a private `tracefs` metadata view, and temporary collector-only capabilities (`CAP_BPF` and `CAP_PERFMON`). Standard packages do not install prebuilt eBPF collector artifacts or grant privileges; do not run the proxy or MCP server as root to enable tracing.
+- **Observation mechanisms:** Selected kernel tracepoints (`openat`, `connect`, `fork`, `exec`, `exit`), extending visibility to supported operations from statically linked and non-libc workloads (such as Go and Rust servers).
+- **Monitoring-only limitations:** Excludes `audit`, `--enforce`, arbitrary PID attachment, foreign PID/time/user namespaces, adversarial same-UID isolation, automatic collector recovery, and non-Linux hosts. Zero reported loss does not establish complete syscall coverage or prove that a server is safe.
+
+See the [Experimental eBPF guide](docs/experimental-ebpf.md) and [Protected deployment guide](docs/research/ebpf/protected-deployment.md).
+
+<details>
+<summary>Native qualification results &amp; packaged-wheel exception</summary>
+
+The following results describe a single protected Linux `x86_64` qualification run (Ubuntu 24.04, kernel `6.8.0-151-generic`), not a universal performance or security guarantee. Linux `aarch64` is development, build, and regression validated without equivalent two-hour native endurance.
+
+| Measurement | Observed result |
+| --- | ---: |
+| Workload duration | 7,200.024 seconds (2 hours) |
+| Successful RPC calls | 570,956 |
+| RPC errors | 0 |
+| Sustained RPC throughput | ~79.3 calls/s |
+| Native eBPF events | 1,100,867 |
+| Reconciled telemetry records | 2,242,790 |
+| Measured native pipeline loss | `known_zero` |
+| Native regression tests | 802 passed, 15 expected skips |
+
+The evidence was reconciled across SQLite and 29 archived JSONL segments. One bounded live-polling recovery occurred; no native collector recovery was attempted. The qualified runtime and native sources carry forward into `v0.8.0`. The protected native `x86_64` **packaged-wheel smoke remains deferred under an explicitly accepted owner exception**; packaged activation in that specific environment is not yet verified.
+
+</details>
+
+## Security and limitations
+
+- **Not a sandbox:** Default host auditing uses canary `$HOME` redirection and environment scrubbing, not OS or container isolation. Use `--sandbox docker` / `--sandbox podman` or an isolated VM for untrusted servers. Auditing executes target code and may invoke mutating tools; `--sandbox auto` can fall back to unsandboxed execution.
+- **Partial tracing coverage:** Native libc interposition can be bypassed by static binaries, direct syscalls, macOS SIP, or hardened runtimes; remote audits do not trace remote hosts.
+- **Telemetry & baseline caveats:** Socket backpressure and shutdown uncertainty can leave incomplete records (`attribution_gap`). Strict fail-closed enforcement can halt on coverage loss, and randomized temporary paths can cause baseline diffs in `init`/`check`.
+- **No universal safety guarantee:** Monitoring is not OS isolation, `--enforce` applies a reviewed lockfile to covered protocol actions rather than universal syscall blocking, and a clean audit is not proof that a server is safe.
+
+See [Security policy](SECURITY.md), [Validation](VALIDATION.md), and [Benchmarks](BENCHMARK.md).
+
+## Documentation
+
+- [Setup guide & rollback](docs/setup.md)
+- [Architecture](ARCHITECTURE.md)
+- [Detection matrix](docs/detection_matrix.md)
+- [MCP security assistant](docs/mcp_security_assistant.md)
+- [Experimental Linux eBPF](docs/experimental-ebpf.md)
+- [Validation report](VALIDATION.md) · [Benchmarks](BENCHMARK.md)
+- [Changelog](CHANGELOG.md) · [Roadmap](ROADMAP.md) · [Technical whitepaper](docs/mcp_behave_technical_whitepaper.pdf)
+
+## Community and recognition
+
+- **Package registries:** [PyPI (`mcp-behave`)](https://pypi.org/project/mcp-behave/) · [npm launcher (`mcp-behave`)](https://www.npmjs.com/package/mcp-behave)
+- **MCP directories:** [Official MCP Registry (`io.github.navid72m/mcp-behave`)](https://registry.modelcontextprotocol.io/v0.1/servers?search=io.github.navid72m/mcp-behave) · [Glama](https://glama.ai/mcp/servers/navid72m/mcp-behave) · [Serverdex](https://serverdex.io/server/io-github-navid72m-mcp-behave) *(directory listings reflect availability, not endorsement)*
+- **OpenSSF Best Practices:** [Project 17655](https://www.bestpractices.dev/projects/17655) *(in progress — 94%)*
+- **Community:** [GitHub Discussions](https://github.com/navid72m/mcp-behave/discussions) · [Issue tracker](https://github.com/navid72m/mcp-behave/issues) · [Support guide](SUPPORT.md) · [Star on GitHub](https://github.com/navid72m/mcp-behave)
+
+## Contributing and license
+
+Contributions are welcome — see [CONTRIBUTING.md](CONTRIBUTING.md) and our [Code of Conduct](CODE_OF_CONDUCT.md).
+
+Do not share private telemetry or credentials in public issues. Report security vulnerabilities privately following [SECURITY.md](SECURITY.md).
+
+Licensed under the [MIT License](LICENSE).
 
 <!-- mcp-name: io.github.navid72m/mcp-behave -->

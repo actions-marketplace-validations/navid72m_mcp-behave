@@ -23,6 +23,7 @@ from .events import (
     EVENT_UNIX_CONNECT,
     EVIDENCE_TIER_CORRELATED,
     EVIDENCE_TIER_OBSERVED,
+    KIND_TELEMETRY_DROP,
     SEVERITY_CRITICAL,
     SEVERITY_HIGH,
     SEVERITY_INFO,
@@ -50,11 +51,23 @@ class ToolCallContext:
     request_id: Union[int, str]
     tool_name: str
     start_ts: float
+    start_mono: float = 0.0
     end_ts: Optional[float] = None
+    end_mono: Optional[float] = None
     annotations: Dict[str, bool] = field(default_factory=dict)
     observed_events: List[BehavioralEvent] = field(default_factory=list)
     events_truncated: bool = False
     dropped_events_count: int = 0
+
+
+@dataclass
+class CompletedCallRecord:
+    """Bounded historical record for a recently completed MCP tool call."""
+    request_id: Union[int, str]
+    tool_name: str
+    start_mono: float
+    end_mono: float
+    annotations: Dict[str, bool] = field(default_factory=dict)
 
 
 class AttributionEngine:
@@ -72,6 +85,7 @@ class AttributionEngine:
         max_total_buffered_bytes: int = 2 * 1024 * 1024,
         evicted_policy_ttl: float = 3600.0,
         max_evicted_policies: int = 64,
+        max_completed_calls: int = 256,
         gap_emit_interval_s: float = 5.0,
         on_event_fn: Optional[Callable[[BehavioralEvent], None]] = None,
     ):
@@ -85,10 +99,15 @@ class AttributionEngine:
         self.max_total_buffered_bytes = max(256, max_total_buffered_bytes)
         self.evicted_policy_ttl = max(0.0, evicted_policy_ttl)
         self.max_evicted_policies = max(1, max_evicted_policies)
+        self.max_completed_calls = max(0, max_completed_calls)
         self.gap_emit_interval_s = max(0.0, gap_emit_interval_s)
         self.on_event_fn = on_event_fn
 
         self._active_calls: Dict[Union[int, str], ToolCallContext] = {}
+        self._completed_calls: deque[CompletedCallRecord] = deque()
+        self._evicted_before_mono: Optional[float] = None
+        self.evicted_completed_calls: int = 0
+        self.history_evicted_late_events: int = 0
         self._lock = threading.Lock()
         self._total_buffered_events: int = 0
         self._total_buffered_bytes: int = 0
@@ -96,17 +115,21 @@ class AttributionEngine:
         self._evicted_read_only_tools: Dict[str, float] = {}
         self._evicted_closed_world_tools: Dict[str, float] = {}
         self._eviction_uncertainty_active: bool = False
+        self._unfinished_eviction_active: bool = False
         self._evicted_read_only_ever: bool = False
         self._evicted_closed_world_ever: bool = False
         self._evicted_policy_overflow: bool = False
         self._last_eviction_ts: Optional[float] = None
         self._unparseable_gap_active: bool = False
+        self._telemetry_gap_active: bool = False
         self._last_gap_emit_ts: Dict[str, float] = {}
         self.evicted_stale_calls: int = 0
         self.evicted_overflow_calls: int = 0
         self.unparseable_protocol_messages: int = 0
         self.dropped_monitor_lines: int = 0
         self.dropped_observed_events: int = 0
+        self.telemetry_drop_events: int = 0
+        self.dropped_telemetry_records: int = 0
         self.incomplete_attribution: bool = False
 
     @staticmethod
@@ -125,6 +148,7 @@ class AttributionEngine:
     def _track_evicted_policies_locked(self, ctx: ToolCallContext, now: float) -> None:
         self._last_eviction_ts = now
         self._eviction_uncertainty_active = True
+        self._unfinished_eviction_active = True
         if ctx.annotations.get("readOnlyHint", False):
             self._evicted_read_only_ever = True
             if ctx.tool_name not in self._evicted_read_only_tools and len(self._evicted_read_only_tools) >= self.max_evicted_policies:
@@ -188,11 +212,102 @@ class AttributionEngine:
         if gap_evt and self.on_event_fn:
             self.on_event_fn(gap_evt)
 
+    def record_ordering_gap(self, reason: str) -> None:
+        """Record uncertainty when a protocol/native ordering boundary fails."""
+        now = time.time()
+        gap_evt = None
+        with self._lock:
+            self._unparseable_gap_active = True
+            self.incomplete_attribution = True
+            if self._should_emit_gap_locked(reason, now):
+                gap_evt = self._build_incomplete_event(
+                    reason, "Protocol/native ordering boundary could not be established; "
+                    "attribution coverage is incomplete.", timestamp=now,
+                    extra={"source": "protocol_ordering"},
+                )
+        if gap_evt and self.on_event_fn:
+            self.on_event_fn(gap_evt)
+
+    def _record_telemetry_loss_locked(
+        self,
+        *,
+        dropped_records: Optional[int],
+        source: str,
+        reason: str,
+        now: float,
+        emit_key: str,
+    ) -> Optional[BehavioralEvent]:
+        """Record native telemetry loss and return a rate-limited attribution_gap event (caller holds _lock)."""
+        has_known_count = isinstance(dropped_records, int) and not isinstance(dropped_records, bool) and dropped_records >= 0
+        if has_known_count:
+            self.telemetry_drop_events += 1
+            self.dropped_telemetry_records += dropped_records
+        self._telemetry_gap_active = True
+        self.incomplete_attribution = True
+        if not self._should_emit_gap_locked(emit_key, now):
+            return None
+        extra: Dict[str, Any] = {
+            "source": source,
+            "telemetry_drop_events": self.telemetry_drop_events,
+            "cumulative_dropped_records": self.dropped_telemetry_records,
+        }
+        if has_known_count:
+            extra["dropped_records"] = dropped_records
+            msg = (
+                f"Native telemetry loss detected ({dropped_records} record(s), "
+                f"source={source}, reason={reason}); runtime attribution coverage is incomplete."
+            )
+        else:
+            msg = (
+                f"Potential native telemetry loss at {source} ({reason}); "
+                "runtime attribution coverage is incomplete."
+            )
+        return self._build_incomplete_event(
+            reason,
+            msg,
+            timestamp=now,
+            extra=extra,
+        )
+
+    def record_telemetry_loss(
+        self,
+        dropped_records: Optional[int] = None,
+        *,
+        source: str = "tracer_socket",
+        reason: str = "buffer_backpressure",
+        now: Optional[float] = None,
+        emit_key: str = "telemetry_drop",
+    ) -> Optional[BehavioralEvent]:
+        """Mark attribution incomplete when native OS telemetry records are dropped or unverified."""
+        ts = now if now is not None else time.time()
+        gap_evt: Optional[BehavioralEvent] = None
+        with self._lock:
+            gap_evt = self._record_telemetry_loss_locked(
+                dropped_records=dropped_records,
+                source=source,
+                reason=reason,
+                now=ts,
+                emit_key=emit_key,
+            )
+        if gap_evt and self.on_event_fn:
+            self.on_event_fn(gap_evt)
+        return gap_evt
+
     def on_protocol_resync(self, *, trusted_boundary: bool = False) -> bool:
-        """Clear session uncertainty only at a demonstrably trustworthy lifecycle boundary with no active calls."""
+        """Clear protocol/eviction uncertainty at a trusted boundary; never clears native telemetry loss."""
         with self._lock:
             if not trusted_boundary or self._active_calls:
                 return False
+            had_recoverable_gap = (
+                self._unparseable_gap_active
+                or self._eviction_uncertainty_active
+                or self._evicted_read_only_ever
+                or self._evicted_closed_world_ever
+                or self._evicted_policy_overflow
+                or bool(self._evicted_read_only_tools)
+                or bool(self._evicted_closed_world_tools)
+                or self._last_eviction_ts is not None
+            )
             self._unparseable_gap_active = False
             self._eviction_uncertainty_active = False
             self._evicted_read_only_ever = False
@@ -201,7 +316,7 @@ class AttributionEngine:
             self._evicted_read_only_tools.clear()
             self._evicted_closed_world_tools.clear()
             self._last_eviction_ts = None
-            return True
+            return had_recoverable_gap and not self._telemetry_gap_active and not self._unfinished_eviction_active
 
     def _should_emit_gap_locked(self, reason: str, now: float) -> bool:
         """Rate-limit attribution_incomplete notifications per reason to prevent telemetry amplification."""
@@ -290,12 +405,18 @@ class AttributionEngine:
             return {
                 "incomplete_attribution": self.incomplete_attribution,
                 "active_calls": len(self._active_calls),
+                "completed_calls_retained": len(self._completed_calls),
+                "evicted_completed_calls": self.evicted_completed_calls,
+                "history_evicted_late_events": self.history_evicted_late_events,
                 "total_buffered_events": self._total_buffered_events,
                 "total_buffered_bytes": self._total_buffered_bytes,
                 "evicted_stale_calls": self.evicted_stale_calls,
                 "evicted_overflow_calls": self.evicted_overflow_calls,
                 "unparseable_protocol_messages": self.unparseable_protocol_messages,
                 "dropped_observed_events": self.dropped_observed_events,
+                "telemetry_gap_active": self._telemetry_gap_active,
+                "telemetry_drop_events": self.telemetry_drop_events,
+                "dropped_telemetry_records": self.dropped_telemetry_records,
             }
 
     def on_tool_call_start(
@@ -304,6 +425,7 @@ class AttributionEngine:
         tool_name: str,
         start_ts: float,
         annotations: Optional[Dict[str, Any]] = None,
+        start_mono: Optional[float] = None,
     ) -> None:
         """Register the start of an in-flight tool call."""
         eff_ann: Dict[str, bool] = {}
@@ -357,6 +479,7 @@ class AttributionEngine:
                 request_id=request_id,
                 tool_name=tool_name,
                 start_ts=start_ts,
+                start_mono=start_mono if start_mono is not None else start_ts,
                 annotations=eff_ann,
             )
 
@@ -368,13 +491,31 @@ class AttributionEngine:
         self,
         request_id: Union[int, str],
         end_ts: float,
+        end_mono: Optional[float] = None,
     ) -> Optional[ToolCallContext]:
-        """Mark completion of an in-flight tool call."""
+        """Mark completion of an in-flight tool call and retain bounded history."""
         with self._lock:
             ctx = self._active_calls.pop(request_id, None)
             if ctx:
+                eff_end_mono = end_mono if end_mono is not None else end_ts
                 ctx.end_ts = end_ts
+                ctx.end_mono = eff_end_mono
                 self._release_context_accounting_locked(ctx)
+                if self.max_completed_calls > 0:
+                    if len(self._completed_calls) >= self.max_completed_calls:
+                        evicted = self._completed_calls.popleft()
+                        self.evicted_completed_calls += 1
+                        if self._evicted_before_mono is None or evicted.end_mono > self._evicted_before_mono:
+                            self._evicted_before_mono = evicted.end_mono
+                    self._completed_calls.append(
+                        CompletedCallRecord(
+                            request_id=ctx.request_id,
+                            tool_name=ctx.tool_name,
+                            start_mono=ctx.start_mono,
+                            end_mono=eff_end_mono,
+                            annotations=dict(ctx.annotations),
+                        )
+                    )
             return ctx
 
     def get_active_contexts(self) -> List[ToolCallContext]:
@@ -434,7 +575,7 @@ class AttributionEngine:
                 )
         return None
 
-    def attribute_os_event(self, event: BehavioralEvent) -> Tuple[BehavioralEvent, List[BehavioralEvent]]:
+    def attribute_os_event(self, event: BehavioralEvent, *, ordering_uncertain: bool = False) -> Tuple[BehavioralEvent, List[BehavioralEvent]]:
         """Attribute an incoming OS syscall event and evaluate policy violations.
 
         Returns:
@@ -442,6 +583,30 @@ class AttributionEngine:
         """
         violations: List[BehavioralEvent] = []
         now = event.timestamp or time.time()
+        if event.kind == KIND_TELEMETRY_DROP or event.event == "telemetry_drop":
+            gap_evt: Optional[BehavioralEvent] = None
+            with self._lock:
+                event.server_id = self.server_id
+                payload = event.payload or {}
+                raw_dropped = payload.get("dropped_records")
+                dropped = (
+                    raw_dropped
+                    if isinstance(raw_dropped, int) and not isinstance(raw_dropped, bool) and raw_dropped >= 0
+                    else None
+                )
+                src = str(payload.get("source") or "tracer_socket")
+                rsn = str(payload.get("reason") or "buffer_backpressure")
+                gap_evt = self._record_telemetry_loss_locked(
+                    dropped_records=dropped,
+                    source=src,
+                    reason=rsn,
+                    now=now,
+                    emit_key="telemetry_drop",
+                )
+            if gap_evt and self.on_event_fn:
+                self.on_event_fn(gap_evt)
+            return event, violations
+
         with self._lock:
             violations.extend(self._prune_stale_locked(now))
             self._prune_evicted_policies_locked(now)
@@ -449,15 +614,99 @@ class AttributionEngine:
             prior_evictions = self.evicted_stale_calls + self.evicted_overflow_calls
             has_eviction_uncertainty = (
                 self._eviction_uncertainty_active
+                or self._unfinished_eviction_active
                 or self._last_eviction_ts is not None
                 or bool(self._evicted_read_only_tools)
                 or bool(self._evicted_closed_world_tools)
             )
-            degraded = has_eviction_uncertainty or self._unparseable_gap_active
+            degraded = has_eviction_uncertainty or self._unparseable_gap_active or self._telemetry_gap_active or ordering_uncertain
+            if ordering_uncertain:
+                event.payload["protocol_boundary_pending"] = True
+            for k in ("attempt", "pending", "failed", "write_intent", "truncated"):
+                if event.extra and k in event.extra and event.extra[k]:
+                    event.payload[k] = event.extra[k]
+            if event.return_code is not None:
+                event.payload["return_code"] = event.return_code
 
             event.server_id = self.server_id
+            obs_mono = (event.extra or {}).get("monotonic_ts")
 
-            # 1. Single tool in flight -> Observed unless eviction or protocol-gap uncertainty exists
+            if isinstance(obs_mono, (int, float)) and not isinstance(obs_mono, bool):
+                active_matches = [c for c in active if c.start_mono <= obs_mono]
+                completed_matches = [
+                    c for c in self._completed_calls
+                    if c.start_mono <= obs_mono <= c.end_mono
+                ]
+                total_matches = len(active_matches) + len(completed_matches)
+
+                if total_matches == 0:
+                    if self._evicted_before_mono is not None and obs_mono <= self._evicted_before_mono:
+                        self.history_evicted_late_events += 1
+                        event.current_tool = None
+                        event.evidence_tier = EVIDENCE_TIER_CORRELATED
+                        event.payload["attribution_unknown_reason"] = "completed_history_evicted"
+                        event.payload["evicted_completed_calls"] = self.evicted_completed_calls
+                    else:
+                        event.current_tool = None
+                        event.evidence_tier = EVIDENCE_TIER_CORRELATED if degraded else EVIDENCE_TIER_OBSERVED
+                        if degraded:
+                            event.payload["attribution_incomplete"] = True
+                    return event, violations
+
+                if total_matches == 1:
+                    evicted_overlap_risk = (
+                        self._evicted_before_mono is not None
+                        and obs_mono <= self._evicted_before_mono
+                    )
+                    if active_matches:
+                        ctx = active_matches[0]
+                        is_corr = degraded or evicted_overlap_risk
+                        event.current_tool = ctx.tool_name
+                        event.request_id = ctx.request_id
+                        event.evidence_tier = EVIDENCE_TIER_CORRELATED if is_corr else EVIDENCE_TIER_OBSERVED
+                        if is_corr:
+                            event.payload["attribution_incomplete"] = True
+                        if evicted_overlap_risk:
+                            event.payload["evicted_overlap_risk"] = True
+                        event.payload["current_tool"] = ctx.tool_name
+                        event.payload["request_id"] = ctx.request_id
+                        trunc_evt = self._record_context_event_locked(ctx, event, now)
+                        if trunc_evt:
+                            violations.append(trunc_evt)
+                        violations.extend(
+                            self._evaluate_tool_policies(
+                                ctx,
+                                event,
+                                is_correlated=is_corr,
+                                attribution_incomplete=is_corr,
+                            )
+                        )
+                    else:
+                        c_rec = completed_matches[0]
+                        event.current_tool = c_rec.tool_name
+                        event.request_id = c_rec.request_id
+                        event.evidence_tier = EVIDENCE_TIER_CORRELATED
+                        event.payload["current_tool"] = c_rec.tool_name
+                        event.payload["request_id"] = c_rec.request_id
+                        event.payload["late_completed_call_attribution"] = True
+                        if degraded or evicted_overlap_risk:
+                            event.payload["attribution_incomplete"] = True
+                        if evicted_overlap_risk:
+                            event.payload["evicted_overlap_risk"] = True
+                    return event, violations
+
+                # Multiple active/completed candidates overlap obs_mono -> ambiguous!
+                cand_names = [c.tool_name for c in active_matches] + [c.tool_name for c in completed_matches]
+                event.current_tool = None
+                event.evidence_tier = EVIDENCE_TIER_CORRELATED
+                event.payload["ambiguous"] = True
+                event.payload["candidate_tools"] = cand_names
+                if degraded:
+                    event.payload["attribution_incomplete"] = True
+                return event, violations
+
+            # Fallback for backends without monotonic observation timestamps (LD_PRELOAD/DYLD/legacy tests)
+            # 1. Single tool in flight -> Observed unless eviction or protocol/telemetry-gap uncertainty exists
             if len(active) == 1:
                 ctx = active[0]
                 event.current_tool = ctx.tool_name
@@ -469,6 +718,9 @@ class AttributionEngine:
                         event.payload["evicted_calls_active_risk"] = prior_evictions
                     if self._unparseable_gap_active:
                         event.payload["unparseable_protocol_messages"] = self.unparseable_protocol_messages
+                    if self._telemetry_gap_active:
+                        event.payload["telemetry_drop_events"] = self.telemetry_drop_events
+                        event.payload["dropped_telemetry_records"] = self.dropped_telemetry_records
                 else:
                     event.evidence_tier = EVIDENCE_TIER_OBSERVED
                 event.payload["current_tool"] = ctx.tool_name
@@ -497,6 +749,9 @@ class AttributionEngine:
                         event.payload["evicted_calls_active_risk"] = prior_evictions
                     if self._unparseable_gap_active:
                         event.payload["unparseable_protocol_messages"] = self.unparseable_protocol_messages
+                    if self._telemetry_gap_active:
+                        event.payload["telemetry_drop_events"] = self.telemetry_drop_events
+                        event.payload["dropped_telemetry_records"] = self.dropped_telemetry_records
 
                 for c in active:
                     trunc_evt = self._record_context_event_locked(c, event, now)
@@ -521,6 +776,9 @@ class AttributionEngine:
                         event.payload["evicted_calls_active_risk"] = prior_evictions
                     if self._unparseable_gap_active:
                         event.payload["unparseable_protocol_messages"] = self.unparseable_protocol_messages
+                    if self._telemetry_gap_active:
+                        event.payload["telemetry_drop_events"] = self.telemetry_drop_events
+                        event.payload["dropped_telemetry_records"] = self.dropped_telemetry_records
                 else:
                     event.evidence_tier = EVIDENCE_TIER_OBSERVED
                 event.payload["scope"] = "lifecycle"
