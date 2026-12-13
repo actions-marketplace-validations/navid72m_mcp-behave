@@ -26,6 +26,8 @@
   </p>
 </div>
 
+[![Indexed on TensorBlock MCP Index](https://mcp-index.tensorblock.co/v1/servers/github-navid72m-mcp-behave-da4978ea/badge.svg)](https://www.tensorblock.co/mcp/servers/github-navid72m-mcp-behave-da4978ea)
+
 `mcp-behave` observes what Model Context Protocol (MCP) servers do at runtime — file access, network connections, subprocess activity, and behavioral drift — and lets you audit servers in CI or investigate retained telemetry from your AI assistant.
 
 ## Quick start
