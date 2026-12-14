@@ -17,6 +17,7 @@
     <a href="https://glama.ai/mcp/servers/navid72m/mcp-behave"><img src="https://glama.ai/mcp/servers/navid72m/mcp-behave/badges/score.svg" alt="Glama MCP server" /></a>
     <a href="https://m8ven.ai/mcp/navid72m-mcp-behave-1uit21?s=readme"><img src="https://m8ven.ai/badge/mcp/navid72m-mcp-behave-1uit21?variant=verified&amp;v=c352860277340d8930bc1691af3010e0" alt="M8ven Verified" /></a>
     <a href="https://www.tensorblock.co/mcp/servers/github-navid72m-mcp-behave-da4978ea"><img src="https://mcp-index.tensorblock.co/v1/servers/github-navid72m-mcp-behave-da4978ea/badge.svg" alt="Indexed on TensorBlock MCP Index" /></a>
+    <a href="https://whatstrending.ai/repos/navid72m/mcp-behave"><img src="https://whatstrending.ai/badge/repo/navid72m/mcp-behave.svg" alt="Trending AI Repo" /></a>
   </p>
 
   <p>
