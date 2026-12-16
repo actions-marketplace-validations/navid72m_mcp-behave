@@ -237,6 +237,27 @@ See [Security policy](SECURITY.md), [Validation](VALIDATION.md), and [Benchmarks
 - **OpenSSF Best Practices:** [Project 17655](https://www.bestpractices.dev/projects/17655) *(in progress — 94%)*
 - **Community:** [GitHub Discussions](https://github.com/navid72m/mcp-behave/discussions) · [Issue tracker](https://github.com/navid72m/mcp-behave/issues) · [Support guide](SUPPORT.md) · [Star on GitHub](https://github.com/navid72m/mcp-behave)
 
+<!-- BEGIN:EXTERNAL_RANKINGS -->
+## External Rankings & Evaluations
+
+Automated weekly tracker of third-party MCP directories, test runners, and registries (snapshot retrieved 2026-12-16 UTC; unchanged weekly checks do not rewrite identical snapshots). See [Rankings & Methodologies](docs/RANKINGS.md) and [raw JSON](data/rankings.json) for full history, generated rank badges, formulas, and caveats.
+
+<p>
+  <a href="https://protocolprobe.com/mcp/servers/io.github.navid72m/mcp-behave"><img src="https://protocolprobe.com/api/v1/badge/io.github.navid72m/mcp-behave" alt="ProtocolProbe official badge" /></a>
+  <a href="https://testedmcp.com/tools/mcp-behave/"><img src="https://testedmcp.com/badge/mcp-behave.svg" alt="TestedMCP official badge" /></a>
+  <a href="https://agentrank-ai.com/tool/navid72m--mcp-behave/"><img src="https://agentrank-ai.com/api/v1/badge/navid72m--mcp-behave" alt="AgentRank official badge" /></a>
+</p>
+
+| Source | Score / Metric | Rank & Population | Percentile | Methodology & Window | Evaluated Version | Evaluation Date | Snapshot Retrieved (UTC) | Status |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [ProtocolProbe](https://protocolprobe.com/mcp/servers/io.github.navid72m/mcp-behave) | 9/9 record checks met | #620 / 26,107 | Top 2.4% | Public-record checks (9/9) + monthly package downloads (Monthly download window as of 2026-12-07) | `0.8.0` | 2026-12-07 | 2026-12-16 | Source confirmed |
+| [TestedMCP](https://testedmcp.com/tools/mcp-behave/) | 100/100 | #13 / 69 (low-token cost in Security) | Top 18.8% | Automated install/handshake/docs/maintenance/license score; Security category ranked by low-token cost (Point-in-time test (2026-11-20)) | `0.4.2` | 2026-11-20 | 2026-12-16 | Source confirmed |
+| [AgentRank](https://agentrank-ai.com/tool/navid72m--mcp-behave/) | 53.2/100 | #17,351 / 24,850 | Top 69.8% | Weighted GitHub & ecosystem signal composite (0-100) (Rolling GitHub snapshot (2026-12-12)) | — | 2026-12-12 | 2026-12-16 | Source confirmed |
+| [GetMCPIndex](https://getmcpindex.com/s/io-github-navid72m-mcp-behave) | 431 npm/wk | #1,023 / 3,179 | Top 32.2% | 7-day npm package download count (7-day window ending 2026-12-10) | `0.8.0` | 2026-12-10 | 2026-12-16 | Source confirmed |
+
+> **Scope & caveats:** Automated install/handshake tests (TestedMCP), public-record checks (ProtocolProbe), and GitHub/download popularity indices (AgentRank, GetMCPIndex) are **not** security certifications or audits of `mcp-behave`'s runtime behavior. Package download counts reflect registry fetches and CI/automation activity, not unique users. Evaluation dates and versions reflect when each external tracker last tested or indexed the package, which may lag behind the latest release.
+<!-- END:EXTERNAL_RANKINGS -->
+
 ## Contributing and license
 
 Contributions are welcome — see [CONTRIBUTING.md](CONTRIBUTING.md) and our [Code of Conduct](CODE_OF_CONDUCT.md).
