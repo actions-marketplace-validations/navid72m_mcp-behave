@@ -28,7 +28,7 @@ jobs:
       - name: Run ranking tracker unit tests
         run: |
           python -m pip install --quiet pytest
-          pytest tests/test_rankings_tracker.py -v
+          pytest --noconftest tests/test_rankings_tracker.py -v
 
       - name: Run external ranking collectors
         run: python -m scripts.rankings.cli
